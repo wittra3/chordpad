@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Chord Pad</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;background:#15181d;color:#e8eaed;font:14px system-ui,sans-serif}
+body{display:flex;flex-direction:column;gap:5px;padding:5px;height:100dvh}
+.bar{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+button,select{font:inherit;color:inherit;background:#2b313b;border:1px solid #444c59;border-radius:6px;padding:8px 10px;min-height:38px}
+button.on{background:#e0a030;color:#111;border-color:#e0a030}
+label{display:flex;gap:4px;align-items:center;font-size:12px;color:#aab}
+input[type=range]{width:90px}
+.sp{flex:1}
+#status{font-size:12px;color:#aab}
+#main{flex:1;min-height:0;display:flex;flex-direction:column;gap:5px}
+.grid{flex:1;display:grid;grid-template-columns:repeat(12,1fr);grid-template-rows:repeat(9,1fr);gap:3px;min-height:0}
+.pad{touch-action:none;display:flex;align-items:center;justify-content:center;border-radius:5px;background:#2b313b;font-size:clamp(11px,1.5vw,18px);overflow:hidden;white-space:nowrap}
+.pad.mid{background:#d8dde4;color:#111;font-weight:700}
+.pad.up{background:#33465c}.pad.dn{background:#44385a}
+.pad.black{filter:brightness(.78)}
+.pad.held{background:#e0a030!important;color:#111;filter:none}
+.keys{flex:1;position:relative;min-height:0}
+.keys .pad{position:absolute;align-items:flex-end;padding-bottom:14px;font-size:22px;border:2px solid #15181d}
+.keys .w{background:#d8dde4;color:#111;top:0;bottom:0}
+.keys .b{background:#3a414d;color:#fff;top:0;height:58%;z-index:2;font-size:16px}
+.quals button{flex:1;min-height:56px;font-size:17px}
+#readout{height:24px;text-align:center;font-size:16px}
+</style>
+</head>
+<body>
+<div class="bar" id="voicings"></div>
+<div class="bar" id="mods"></div>
+<div id="readout">Touch a chord. Lower on the button is louder.</div>
+<div id="main"></div>
+<div class="bar">
+  <button id="layout">Layout: grid</button>
+  <button id="order">Order: fifths</button>
+  <button id="auto" class="on">Voice leading</button>
+  <button id="bass">Add bass</button>
+  <button id="hold">Hold</button>
+  <button id="follow" class="on">Follow right hand</button>
+  <label>Level <input type="range" id="level" min="20" max="110" value="64"></label>
+  <label>Accent <input type="range" id="accent" min="0" max="40" value="18"></label>
+  <label>Spread <input type="range" id="spread" min="0" max="30" value="12"></label>
+  <span class="sp"></span>
+  <button id="connect">Connect MIDI</button>
+  <select id="out"><option value="">Tablet test sound</option></select>
+  <label>Ch <select id="ch"></select></label>
+  <button id="panic">All off</button>
+  <span id="status"></span>
+</div>
+<script id="logic">
+const NAMES=['C','D♭','D','E♭','E','F','F♯','G','A♭','A','B♭','B'];
+const FIFTHS=[1,8,3,10,5,0,7,2,9,4,11,6];
+const CHROM=[9,10,11,0,1,2,3,4,5,6,7,8];
+// rows top to bottom
+const QUALS=[
+ {id:'sus', label:'7sus', cls:'up'},
+ {id:'six', label:'6',    cls:'up'},
+ {id:'maj7',label:'maj7', cls:'up'},
+ {id:'dom', label:'7',    cls:'up'},
+ {id:'maj', label:'',     cls:'mid'},
+ {id:'min', label:'m',    cls:'mid'},
+ {id:'m7',  label:'m7',   cls:'dn'},
+ {id:'hdim',label:'m7♭5', cls:'dn'},
+ {id:'dim', label:'°7',   cls:'dn'}
+];
+// t=third f=fifth s=seventh (or sixth) n=ninth
+const BASE={
+ sus:{t:5,f:7,s:10,n:14},six:{t:4,f:7,s:9,n:14},maj7:{t:4,f:7,s:11,n:14},
+ dom:{t:4,f:7,s:10,n:14},maj:{t:4,f:7},min:{t:3,f:7},
+ m7:{t:3,f:7,s:10,n:14},hdim:{t:3,f:6,s:10,n:12},dim:{t:3,f:6,s:9,n:11}
+};
+const VOICINGS=[['rootless','Rootless (auto A/B)'],['rootA','Rootless A'],['rootB','Rootless B'],['open','Rootless open'],['shell','Shell'],['quartal','Quartal'],['root','Root position']];
+const MODS=['9','13','♭9','♯9','♯11','♭5','♯5','maj7'];
+
+function spell(q,mods){
+  const c=Object.assign({},BASE[q]);
+  const has=m=>mods.has(m);
+  if(has('maj7')&&(q==='min'||q==='m7')){c.s=11;if(c.n===undefined)c.n=14;}
+  const ext=has('9')||has('13')||has('♭9')||has('♯9')||has('♯11');
+  if(c.s===undefined&&ext){ // extension on a triad row implies a seventh chord
+    c.s=q==='min'?10:(has('♯11')&&!has('♭9')&&!has('♯9')?11:10);c.n=14;
+  }
+  if(has('♭9'))c.n=13;
+  if(has('♯9'))c.n=15;
+  if(has('♭5'))c.f=6;
+  if(has('♯5'))c.f=8;
+  c.x=null; // colour tone that takes the fifth's place
+  if(has('♯11'))c.x=18;
+  if(has('13'))c.x=21;
+  return c;
+}
+// ordered pitch classes (as semitones above root), lowest voice first
+function shapes(q,voicing,mods){
+  const c=spell(q,mods), r=0;
+  const five = c.x!==null ? c.x : (q==='dom'&&!mods.has('♭5')&&!mods.has('♯5') ? (mods.has('♭9')?20:21) : c.f);
+  const extra = mods.size>0;
+  if(c.s===undefined){ // plain triads
+    if(voicing==='quartal') return [q==='min'?[r,5,10,15]:[4,9,14,19]];
+    if(voicing==='root') return [[r,c.t,c.f]];
+    if(voicing==='shell') return [[r,c.t,c.f]];
+    const inv=[[r,c.t,c.f,12],[c.t,c.f,12,c.t+12],[c.f,12,c.t+12,c.f+12]];
+    if(voicing==='open') return inv.map(drop2);
+    if(voicing==='rootA') return [inv[1].slice(0,3)];
+    if(voicing==='rootB') return [inv[2].slice(0,3)];
+    return [[r,c.t,c.f],[c.t,c.f,12],[c.f,12,c.t+12]];
+  }
+  let A,B;
+  if(q==='hdim'&&!mods.has('9')){A=[c.t,five,c.s,12];B=[c.s,12,c.t,five];}
+  else if(q==='sus'){const p=c.x!==null?c.x:(mods.has('♭5')||mods.has('♯5')?c.f:21);A=[5,p,c.s,c.n];B=[c.s,c.n,5,p];}
+  else if(q==='dom'){A=[c.t,five,c.s,c.n];B=[c.s,c.n,c.t,five];}
+  else if(q==='dim'){A=[c.t,five,c.s,c.n];B=[c.s,c.n,c.t,five];}
+  else if(q==='six'){A=[c.t,five,c.s,c.n];B=[c.s,c.n,c.t,five];}
+  else {A=[c.t,five,c.s,c.n];B=[c.s,c.n,c.t,five];}
+  switch(voicing){
+    case 'rootA': return [A];
+    case 'rootB': return [B];
+    case 'rootless': return [A,B];
+    case 'open': return [drop2(A),drop2(B)];
+    case 'shell': {
+      const col = extra ? [c.n!==14||mods.has('9')?c.n:null, c.x, (mods.has('♭5')||mods.has('♯5'))?c.f:null].filter(v=>v!==null) : [];
+      return [[r,c.t,c.s,...col],[r,c.s,c.t+12,...col]];
+    }
+    case 'root': {
+      const v=[r,c.t,c.f,c.s];
+      if(mods.has('9')||mods.has('♭9')||mods.has('♯9')||mods.has('13'))v.push(c.n);
+      if(c.x!==null)v.push(c.x);
+      return [v];
+    }
+    case 'quartal': {
+      if(extra) return [A,B];
+      const Q={m7:[r,5,10,15,19],maj7:[4,9,14,19,23],six:[4,9,14,19,24],dom:[10,16,21,26,31],
+               sus:[r,5,10,14,19],hdim:[r,5,10,15,18],dim:[r,6,9,15,23]};
+      return [Q[q]];
+    }
+  }
+}
+function drop2(v){
+  const s=stack(v,60), d=s[s.length-2]-12;
+  return [d,...s.filter((_,i)=>i!==s.length-2)].map(n=>n-60);
+}
+// each voice is the next occurrence of its pitch class above the one below
+function stack(offs,rootMidi){
+  const out=[];
+  for(const o of offs){
+    let n=rootMidi+(((o%12)+12)%12);
+    if(out.length){const p=out[out.length-1];while(n<=p)n+=12;while(n-12>p)n-=12;}
+    out.push(n);
+  }
+  return out;
+}
+const mean=a=>a.reduce((x,y)=>x+y,0)/a.length;
+function distance(a,b){
+  const near=(n,set)=>Math.min(...set.map(m=>Math.abs(m-n)));
+  return mean(a.map(n=>near(n,b)))+mean(b.map(n=>near(n,a)));
+}
+function voice(rootPc,q,voicing,mods,prev,lead){
+  const cands=[];
+  shapes(q,voicing,mods).forEach((sh,i)=>{
+    for(let oct=24;oct<=72;oct+=12){
+      const notes=stack(sh,oct+rootPc);
+      const lo=notes[0],hi=notes[notes.length-1];
+      const centre=(voicing==='shell'||voicing==='root')?56:(voicing==='quartal'?60:58);
+      let cost=Math.abs(mean(notes)-centre)*0.45;
+      cost+=Math.max(0,48-lo)*2+Math.max(0,hi-76)*2;
+      if(lead&&prev&&prev.length)cost+=distance(notes,prev);
+      else cost+=i*3+Math.abs(mean(notes)-centre);
+      cands.push({notes,cost,shape:i});
+    }
+  });
+  cands.sort((a,b)=>a.cost-b.cost);
+  return cands[0];
+}
+</script>
+<script>
+const $=id=>document.getElementById(id);
+let voicing='rootless',mods=new Set(),prev=null,layout='grid',order=FIFTHS,qual='maj';
+let lead=true,bass=false,hold=false,follow=true;
+let midi=null,out=null,audio=null,rh=[];
+const sounding=new Map(); // note -> count
+const active=new Map();   // touch id -> chord
+let held=null;
+
+function toggleBtn(id,get,set){$(id).onclick=()=>{set(!get());$(id).classList.toggle('on',get());if(id==='hold'&&!hold&&held){release(held);held=null;}};}
+toggleBtn('auto',()=>lead,v=>lead=v);toggleBtn('bass',()=>bass,v=>bass=v);
+toggleBtn('hold',()=>hold,v=>hold=v);toggleBtn('follow',()=>follow,v=>follow=v);
+
+function buildTop(){
+  $('voicings').innerHTML='';
+  VOICINGS.forEach(([id,name])=>{const b=document.createElement('button');b.textContent=name;b.className=id===voicing?'on':'';b.onclick=()=>{voicing=id;buildTop();};$('voicings').appendChild(b);});
+  $('mods').innerHTML='<label>Add to next chord:</label>';
+  MODS.forEach(m=>{const b=document.createElement('button');b.textContent=m;b.className=mods.has(m)?'on':'';b.onclick=()=>{
+    if(mods.has(m))mods.delete(m);else{
+      const clash=[['♭9','♯9','9'],['♭5','♯5'],['13','♯11']].find(g=>g.includes(m));
+      if(clash)clash.forEach(x=>mods.delete(x));
+      mods.add(m);}
+    buildTop();};$('mods').appendChild(b);});
+}
+function pad(cls,text,pc,q){
+  const d=document.createElement('div');d.className='pad '+cls;d.textContent=text;
+  d.addEventListener('pointerdown',e=>{
+    e.preventDefault();d.setPointerCapture(e.pointerId);
+    const r=d.getBoundingClientRect();
+    const depth=Math.min(1,Math.max(0,(e.clientY-r.top)/r.height));
+    if(held){release(held);held=null;}
+    d.classList.add('held');
+    const chord=play(pc,q||qual,depth);chord.el=d;active.set(e.pointerId,chord);
+  });
+  const up=e=>{const c=active.get(e.pointerId);if(!c)return;active.delete(e.pointerId);
+    if(hold){if(held)release(held);held=c;}else release(c);};
+  d.addEventListener('pointerup',up);d.addEventListener('pointercancel',up);
+  return d;
+}
+function buildMain(){
+  const m=$('main');m.innerHTML='';
+  if(layout==='grid'){
+    const g=document.createElement('div');g.className='grid';
+    QUALS.forEach(q=>order.forEach(pc=>{const black=[1,3,6,8,10].includes(pc);g.appendChild(pad(q.cls+(black?' black':''),NAMES[pc]+q.label,pc,q.id));}));
+    m.appendChild(g);
+  }else{
+    const k=document.createElement('div');k.className='keys';const w=100/7;
+    [0,2,4,5,7,9,11].forEach((pc,i)=>{const p=pad('w',NAMES[pc],pc);p.style.left=i*w+'%';p.style.width=w+'%';k.appendChild(p);});
+    [[1,1],[3,2],[6,4],[8,5],[10,6]].forEach(([pc,i])=>{const p=pad('b',NAMES[pc],pc);p.style.left=(i*w-w*.32)+'%';p.style.width=w*.64+'%';k.appendChild(p);});
+    m.appendChild(k);
+    const bar=document.createElement('div');bar.className='bar quals';
+    QUALS.forEach(q=>{const b=document.createElement('button');b.textContent=q.label||'maj';b.className=q.id===qual?'on':'';b.onclick=()=>{qual=q.id;[...bar.children].forEach(c=>c.classList.remove('on'));b.classList.add('on');};bar.appendChild(b);});
+    m.appendChild(bar);
+  }
+}
+function velocity(depth){
+  let v=+$('level').value;
+  const now=performance.now();rh=rh.filter(n=>now-n.t<3000);
+  if(follow&&rh.length){const recent=rh.slice(-8);v=mean(recent.map(n=>n.v))+(v-80);}
+  v+=(depth-.5)*2*+$('accent').value;
+  return v;
+}
+const clamp=v=>Math.round(Math.min(127,Math.max(1,v)));
+function play(pc,q,depth){
+  const used=new Set(mods);
+  const res=voice(pc,q,voicing,used,prev,lead);prev=res.notes;
+  const notes=[...res.notes];
+  if(bass){const b=36+pc;if(!notes.includes(b))notes.unshift(b);}
+  const base=velocity(depth),spread=+$('spread').value,ch=+$('ch').value;
+  const chord={notes:[],timers:[],ch};
+  notes.forEach((n,i)=>{
+    const top=i===notes.length-1;
+    const v=clamp(base+(top?7:-3)+(Math.random()*8-4));
+    const delay=spread*(i/Math.max(1,notes.length-1))+(i?Math.random()*3:0);
+    chord.timers.push(setTimeout(()=>{noteOn(n,v,ch);chord.notes.push(n);},delay));
+  });
+  const label=NAMES[pc]+QUALS.find(x=>x.id===q).label+(used.size?' ('+[...used].join(' ')+')':'');
+  $('readout').textContent=label+'   →   '+notes.map(n=>NAMES[n%12]+(Math.floor(n/12)-1)).join('  ')+'   vel '+clamp(base);
+  if(mods.size){mods.clear();buildTop();}
+  return chord;
+}
+function release(c){
+  // very short taps still sound
+  setTimeout(()=>{c.timers.forEach(clearTimeout);c.notes.forEach(n=>noteOff(n,c.ch));c.notes=[];if(c.el&&![...active.values()].some(a=>a.el===c.el))c.el.classList.remove('held');},+$('spread').value+25);
+}
+function noteOn(n,v,ch){
+  const k=ch*128+n,count=sounding.get(k)||0;
+  if(count){if(out)out.send([0x80+ch,n,0]);else synthOff(k);}
+  sounding.set(k,count+1);
+  if(out)out.send([0x90+ch,n,v]);else synthOn(k,n,v);
+}
+function noteOff(n,ch){
+  const k=ch*128+n,count=sounding.get(k)||0;
+  if(!count)return;
+  if(count>1){sounding.set(k,count-1);return;}
+  sounding.delete(k);
+  if(out)out.send([0x80+ch,n,0]);else synthOff(k);
+}
+const voices=new Map();
+function synthOn(k,n,v){
+  audio=audio||new AudioContext({latencyHint:'interactive'});audio.resume();
+  const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime;
+  o.type='triangle';o.frequency.value=440*Math.pow(2,(n-69)/12);
+  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.18*Math.pow(v/127,1.5),t+.008);g.gain.setTargetAtTime(.0001,t+.01,1.2);
+  o.connect(g).connect(audio.destination);o.start();voices.set(k,{o,g});
+}
+function synthOff(k){const s=voices.get(k);if(!s)return;voices.delete(k);const t=audio.currentTime;s.g.gain.cancelScheduledValues(t);s.g.gain.setTargetAtTime(0,t,.05);s.o.stop(t+.4);}
+function panic(){
+  active.forEach(c=>c.timers.forEach(clearTimeout));active.clear();
+  if(held){held.timers.forEach(clearTimeout);held=null;}
+  sounding.forEach((_,k)=>{if(out)out.send([0x80+Math.floor(k/128),k%128,0]);});
+  sounding.clear();[...voices.keys()].forEach(synthOff);
+  if(out)out.send([0xB0+ +$('ch').value,123,0]);
+  document.querySelectorAll('.pad.held').forEach(e=>e.classList.remove('held'));
+  prev=null;
+}
+let portList=null;
+function ports(){
+  // opening a port also fires a state change; only rebuild when the devices change
+  const list=[...midi.outputs.keys()].join()+'|'+midi.inputs.size;
+  if(list===portList)return;portList=list;
+  const sel=$('out'),old=sel.value;sel.innerHTML='<option value="">Tablet test sound</option>';
+  midi.outputs.forEach(p=>sel.add(new Option(p.name,p.id)));
+  if([...sel.options].some(o=>o.value===old&&old))sel.value=old;else if(sel.options.length>1)sel.selectedIndex=1;
+  panic();out=midi.outputs.get(sel.value)||null;
+  midi.inputs.forEach(p=>p.onmidimessage=e=>{const[s,,v]=e.data;if((s&0xF0)===0x90&&v>0)rh.push({v,t:performance.now()});});
+  $('status').textContent=out?'Connected: '+out.name:'No MIDI device found';
+}
+$('connect').onclick=async()=>{
+  if(!navigator.requestMIDIAccess){$('status').textContent='This browser or page address does not allow MIDI';return;}
+  try{midi=await navigator.requestMIDIAccess();portList=null;midi.onstatechange=ports;ports();}
+  catch(e){$('status').textContent='MIDI blocked: '+e.message;}
+};
+$('out').onchange=()=>{panic();out=midi&&midi.outputs.get($('out').value)||null;};
+for(let i=0;i<16;i++)$('ch').add(new Option(i+1,i));
+$('panic').onclick=panic;
+$('layout').onclick=()=>{panic();layout=layout==='grid'?'octave':'grid';$('layout').textContent='Layout: '+(layout==='grid'?'grid':'one octave');buildMain();};
+$('order').onclick=()=>{panic();order=order===FIFTHS?CHROM:FIFTHS;$('order').textContent='Order: '+(order===FIFTHS?'fifths':'chromatic');buildMain();};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)panic();});
+document.addEventListener('contextmenu',e=>e.preventDefault());
+buildTop();buildMain();
+</script>
+</body>
+</html>
